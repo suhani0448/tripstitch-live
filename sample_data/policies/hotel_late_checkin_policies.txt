@@ -1,0 +1,11 @@
+﻿OPERATOR: Kochi Transit Hotel
+MODE: hotel
+CATEGORY: late_checkin
+Kochi Transit Hotel Late Arrival and Prepaid Room Hold Policy:
+Standard check-in runs from 14:00 IST to 20:00 IST. For prepaid reservations, rooms not claimed by 20:00 IST without prior written notice may be marked as No-Show and released to walk-in guests with the first night charge forfeited. Guests experiencing verified flight or train delays who email or message the front desk BEFORE 20:00 IST with their booking confirmation ID and revised estimated arrival time will have their prepaid room held past midnight at no extra charge.
+---
+OPERATOR: Standard Hotel
+MODE: hotel
+CATEGORY: late_checkin
+General Hotel Late Check-In and No-Show Protection Guideline:
+Most transit and business hotels enforce a late-arrival cutoff between 20:00 and 22:00 local time. Sending written notice directly to the hotel front desk before the cutoff with the reservation ID, guest name, and updated arrival time prevents automatic No-Show cancellation of prepaid bookings.

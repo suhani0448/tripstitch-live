@@ -1,0 +1,5 @@
+﻿OPERATOR: Indian Railways
+MODE: train
+CATEGORY: delay_refund
+IRCTC and Indian Railways Late-Running Train TDR Refund Policy:
+If a reserved train is running late by more than 3 hours from its scheduled departure time at the passenger boarding station and the passenger chooses not to travel, a full fare refund can be claimed by filing a Ticket Deposit Receipt (TDR) online via IRCTC BEFORE the actual departure of the train. Once a passenger boards and completes the journey on a delayed train, no partial refund is issued for downstream missed flights, though an official train late-running certificate or NTES delay screenshot can be cited when requesting airline goodwill rebooking.

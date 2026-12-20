@@ -1,0 +1,5 @@
+﻿OPERATOR: Air India
+MODE: flight
+CATEGORY: missed_connection
+Air India Economy Flex Rescheduling and Misconnection Policy:
+Passengers traveling on Air India Economy Flex fares are permitted date or time changes with zero or minimal change fees prior to departure, paying only the difference in fare if the same booking class is unavailable. For separate-ticket rail-to-air disruptions caused by severe weather, passengers must notify Air India reservations before check-in closure (60 minutes prior for domestic flights) to avoid No-Show penalties and request protection on the next available departure.

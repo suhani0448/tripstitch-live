@@ -1,0 +1,11 @@
+﻿OPERATOR: IndiGo
+MODE: flight
+CATEGORY: weather_delay
+IndiGo Saver Fare Weather Disruption and Missed Connection Policy:
+When a passenger booked on a Saver Fare cannot reach the airport before the 60-minute domestic baggage drop cutoff because of severe weather (such as dense winter fog or storms) delaying an incoming rail or road leg, IndiGo treats the event as an external weather disruption. Passengers who contact IndiGo Customer Relations BEFORE scheduled flight departure may request same-day rebooking to a later flight with waived or reduced change fees at airline discretion, subject to seat availability and applicable fare difference. Failure to notify the airline prior to departure results in No-Show status and forfeiture of the base fare.
+---
+OPERATOR: IndiGo
+MODE: flight
+CATEGORY: baggage_cutoff
+IndiGo Domestic Check-In and Baggage Drop Cutoff Policy:
+For domestic flights departing from major hubs including New Delhi (DEL-T1, DEL-T2, DEL-T3), check-in and baggage drop counters close strictly 60 minutes prior to scheduled departure, and boarding gates close 25 minutes prior to departure. Passengers arriving after the 60-minute cutoff cannot check in luggage and must request rescheduling prior to departure time to preserve ticket credit.
