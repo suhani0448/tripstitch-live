@@ -1,8 +1,13 @@
-﻿from typing import Any
+from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from app.core.auth import AuthenticatedUser, get_current_user
 from app.models.api_schemas import InjectDelayRequest, ResetSimulatorRequest
-from app.services.alert_queue import evaluate_and_dispatch_alert, get_user_alerts
+from app.services.alert_queue import (
+    clear_user_alerts,
+    evaluate_and_dispatch_alert,
+    get_user_alerts,
+)
+from app.services.cache import clear_reported_delay_reason
 from app.services.trip_repository import (
     get_trip_with_legs,
     reset_trip_delays,
@@ -86,6 +91,11 @@ def reset_simulator_endpoint(
             detail=str(exc),
         ) from exc
 
+    for leg in updated_trip.get("legs") or []:
+        if isinstance(leg, dict) and leg.get("id"):
+            clear_reported_delay_reason(payload.trip_id, str(leg["id"]))
+            leg.pop("reported_delay_reason", None)
+
     evaluation = updated_trip["evaluation"]
     alert_result = evaluate_and_dispatch_alert(
         trip_id=payload.trip_id,
@@ -119,3 +129,17 @@ def list_alerts_endpoint(
     """Return recent deduplicated disruption notifications for the signed-in user."""
     alerts = get_user_alerts(user_id=user.id, limit=limit)
     return {"alerts": alerts, "count": len(alerts)}
+
+
+@alerts_router.delete("")
+def clear_alerts_endpoint(
+    trip_id: str | None = Query(default=None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Clear stored alerts for a single trip or all trips belonging to the signed-in user."""
+    removed = clear_user_alerts(user_id=user.id, trip_id=trip_id, reset_status=False)
+    return {
+        "status": "cleared",
+        "trip_id": trip_id,
+        "removed_count": removed,
+    }

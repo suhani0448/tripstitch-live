@@ -1,9 +1,13 @@
-﻿from datetime import datetime, timezone
+from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any
 from supabase import Client, create_client
 from app.core.config import get_settings
 from app.models.ticket import ExtractedLeg
+from app.services.backup_routes import heal_stale_hotel_options
+from app.services.booking_handoff import enrich_plan_with_handoffs
+from app.services.fast_help_kit import enrich_plan_with_fast_help_kit
+from app.services.rights_and_checklist import enrich_plan_with_guidance
 from app.services.buffer_engine import evaluate_trip_buffers
 from app.services.fingerprint import compute_leg_fingerprint, local_to_utc_iso
 
@@ -34,6 +38,37 @@ def list_user_trips(user_id: str, client: Client | None = None) -> list[dict[str
         .execute()
     )
     return res.data or []
+
+
+def delete_trip(
+    user_id: str,
+    trip_id: str,
+    client: Client | None = None,
+) -> dict[str, Any]:
+    """
+    Verify ownership and permanently remove a single trip plus its child recovery_plans
+    and trip_legs. Strictly scoped by trip_id and user_id so no other trip is ever affected.
+    """
+    sb = client or get_supabase_admin()
+    trip_res = (
+        sb.table("trips")
+        .select("id, title")
+        .eq("id", trip_id)
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
+    if not trip_res.data:
+        raise PermissionError(f"Trip '{trip_id}' not found for user.")
+
+    deleted_trip = trip_res.data[0]
+
+    # Delete child rows explicitly so deletion succeeds regardless of DB ON DELETE CASCADE settings
+    sb.table("recovery_plans").delete().eq("trip_id", trip_id).execute()
+    sb.table("trip_legs").delete().eq("trip_id", trip_id).eq("user_id", user_id).execute()
+    sb.table("trips").delete().eq("id", trip_id).eq("user_id", user_id).execute()
+
+    return deleted_trip
 
 
 def get_trip_with_legs(
@@ -71,11 +106,16 @@ def get_trip_with_legs(
 
     legs = legs_res.data or []
     evaluation = evaluate_trip_buffers(legs)
+    eval_dict = evaluation.to_dict()
+    active_plan = enrich_plan_with_handoffs(plans_res.data[0]) if plans_res.data else None
+    active_plan = heal_stale_hotel_options(active_plan, legs, eval_dict)
+    active_plan = enrich_plan_with_fast_help_kit(active_plan, legs, eval_dict)
+    active_plan = enrich_plan_with_guidance(active_plan, legs, eval_dict)
 
     trip = trip_res.data[0]
     trip["legs"] = legs
-    trip["active_recovery_plan"] = plans_res.data[0] if plans_res.data else None
-    trip["evaluation"] = evaluation.to_dict()
+    trip["active_recovery_plan"] = active_plan
+    trip["evaluation"] = eval_dict
     return trip
 
 
@@ -139,7 +179,7 @@ def recalculate_and_persist_trip(
                 "leg_status": leg_eval.leg_status,
                 "last_checked_at": now_iso,
             }
-        ).eq("id", leg_eval.leg_id).eq("user_id", user_id).execute()
+        ).eq("id", leg_eval.leg_id).eq("trip_id", trip_id).eq("user_id", user_id).execute()
 
     sb.table("trips").update(
         {
@@ -252,7 +292,10 @@ def reset_trip_delays(
     trip_id: str,
     client: Client | None = None,
 ) -> dict[str, Any]:
-    """Reset delay_minutes to 0 across all legs in a trip and recalculate buffers."""
+    """
+    Reset delay_minutes to 0 across all legs in a single trip, retire any active
+    recovery plan for that trip, and recalculate buffers.
+    """
     sb = client or get_supabase_admin()
     trip_check = (
         sb.table("trips")
@@ -271,5 +314,9 @@ def reset_trip_delays(
             "last_checked_at": datetime.now(timezone.utc).isoformat(),
         }
     ).eq("trip_id", trip_id).eq("user_id", user_id).execute()
+
+    sb.table("recovery_plans").update({"is_resolved": True}).eq(
+        "trip_id", trip_id
+    ).eq("is_resolved", False).execute()
 
     return recalculate_and_persist_trip(user_id=user_id, trip_id=trip_id, client=sb)

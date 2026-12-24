@@ -1,4 +1,4 @@
-﻿import sys
+import sys
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -187,5 +187,27 @@ def test_alerts_and_weather_endpoints(monkeypatch):
         weather_res = client.get("/api/v1/simulator/weather/DEL-T1")
         assert weather_res.status_code == 200
         assert weather_res.json()["condition_label"] == "Dense Fog"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_clear_alerts_endpoint_supports_trip_scope_and_all(monkeypatch):
+    app.dependency_overrides[get_current_user] = _override_user
+    calls = []
+
+    def fake_clear(user_id, trip_id=None, reset_status=False):
+        calls.append((user_id, trip_id, reset_status))
+        return 2 if trip_id is None else 1
+
+    monkeypatch.setattr(sim_module, "clear_user_alerts", fake_clear)
+    try:
+        one = client.delete("/api/v1/alerts?trip_id=demo-trip-1")
+        assert one.status_code == 200
+        assert one.json() == {"status": "cleared", "trip_id": "demo-trip-1", "removed_count": 1}
+
+        all_res = client.delete("/api/v1/alerts")
+        assert all_res.status_code == 200
+        assert all_res.json() == {"status": "cleared", "trip_id": None, "removed_count": 2}
+        assert calls == [("sim-user-1", "demo-trip-1", False), ("sim-user-1", None, False)]
     finally:
         app.dependency_overrides.clear()

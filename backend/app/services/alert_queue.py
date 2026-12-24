@@ -1,4 +1,4 @@
-﻿from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
 from typing import Any
@@ -7,7 +7,7 @@ from app.services.buffer_engine import STATUS_SEVERITY, StatusLevel
 from app.services.cache import _get_redis_client
 
 ALERT_STATE_TTL_SECS = 60 * 60 * 24 * 7  # 7 days
-MAX_USER_ALERTS_STORED = 20
+MAX_USER_ALERTS_STORED = 50
 RECOVERY_QUEUE_KEY = "tripstitch:recovery_queue"
 
 
@@ -32,6 +32,18 @@ def _trip_status_key(trip_id: str) -> str:
 
 def _user_alerts_key(user_id: str) -> str:
     return f"tripstitch:alerts:{user_id.strip().lower()}"
+
+
+def _push_user_alert_record(user_id: str, alert_record: dict[str, Any]) -> None:
+    """Append a notification entry to the user's bounded Redis alert feed (fail-open)."""
+    try:
+        client = _get_redis_client()
+        user_key = _user_alerts_key(user_id)
+        client.lpush(user_key, json.dumps(alert_record))
+        client.ltrim(user_key, 0, MAX_USER_ALERTS_STORED - 1)
+        client.expire(user_key, ALERT_STATE_TTL_SECS)
+    except RedisError:
+        pass
 
 
 def get_last_alerted_status(trip_id: str) -> StatusLevel:
@@ -62,7 +74,7 @@ def enqueue_recovery_job(
     trigger_source: str = "watchdog",
     queue_key: str = RECOVERY_QUEUE_KEY,
 ) -> bool:
-    """Push an asynchronous AI recovery job onto the Redis FIFO queue for Day 5's worker."""
+    """Push an asynchronous AI recovery job onto the Redis FIFO queue for the worker."""
     job = {
         "trip_id": trip_id,
         "user_id": user_id,
@@ -89,13 +101,59 @@ def pop_recovery_job(queue_key: str = RECOVERY_QUEUE_KEY) -> dict[str, Any] | No
         return None
 
 
-def get_user_alerts(user_id: str, limit: int = 10) -> list[dict[str, Any]]:
-    """Fetch recent deduplicated disruption notifications for a user."""
+def get_user_alerts(user_id: str, limit: int = 30) -> list[dict[str, Any]]:
+    """Fetch recent deduplicated disruption and recovery notifications for a user."""
     try:
         items = _get_redis_client().lrange(_user_alerts_key(user_id), 0, max(0, limit - 1))
         return [json.loads(item) for item in items]
     except (RedisError, json.JSONDecodeError):
         return []
+
+
+def clear_user_alerts(
+    user_id: str,
+    trip_id: str | None = None,
+    reset_status: bool = False,
+) -> int:
+    """
+    Clear stored alert feed entries for a user (either all alerts or strictly one trip_id).
+    Optionally removes the trip's status deduplication key when a trip is deleted.
+    """
+    try:
+        client = _get_redis_client()
+        user_key = _user_alerts_key(user_id)
+
+        if trip_id is None:
+            existing = client.lrange(user_key, 0, MAX_USER_ALERTS_STORED - 1)
+            client.delete(user_key)
+            return len(existing)
+
+        existing = client.lrange(user_key, 0, MAX_USER_ALERTS_STORED - 1)
+        kept: list[str] = []
+        removed = 0
+        for raw_item in existing:
+            try:
+                parsed = json.loads(raw_item)
+            except json.JSONDecodeError:
+                continue
+            if str(parsed.get("trip_id") or "") == str(trip_id):
+                removed += 1
+            else:
+                kept.append(raw_item)
+
+        if removed > 0:
+            client.delete(user_key)
+            for item in kept:
+                client.rpush(user_key, item)
+            if kept:
+                client.expire(user_key, ALERT_STATE_TTL_SECS)
+
+        if reset_status:
+            client.delete(_trip_status_key(trip_id))
+
+        return removed
+    except RedisError:
+        return 0
 
 
 def clear_trip_alert_state(
@@ -129,13 +187,13 @@ def evaluate_and_dispatch_alert(
       - Worsened (e.g., GREEN -> YELLOW / RED, YELLOW -> RED): dispatch alert;
         enqueue AI recovery job if current_status == RED.
       - Unchanged while YELLOW/RED: suppress duplicate alert and skip re-queuing.
-      - Improved (e.g., RED -> GREEN): reset stored status cleanly for future checks.
+      - Improved (e.g., RED -> GREEN, RED -> YELLOW): log a clean recovery event in
+        the user's feed and reset stored status for future checks.
     """
     previous_status = get_last_alerted_status(trip_id)
     prev_sev = STATUS_SEVERITY[previous_status]
     curr_sev = STATUS_SEVERITY[current_status]
 
-    # Always record the current status so recoveries reset future alert eligibility
     set_last_alerted_status(trip_id, current_status)
 
     if curr_sev > prev_sev:
@@ -146,16 +204,10 @@ def evaluate_and_dispatch_alert(
             "impact_summary": impact_summary,
             "triggered_by_leg_id": triggered_by_leg_id,
             "trigger_source": trigger_source,
+            "is_recovery": False,
             "created_at_utc": datetime.now(timezone.utc).isoformat(),
         }
-        try:
-            client = _get_redis_client()
-            user_key = _user_alerts_key(user_id)
-            client.lpush(user_key, json.dumps(alert_record))
-            client.ltrim(user_key, 0, MAX_USER_ALERTS_STORED - 1)
-            client.expire(user_key, ALERT_STATE_TTL_SECS)
-        except RedisError:
-            pass
+        _push_user_alert_record(user_id, alert_record)
 
         recovery_queued = False
         if current_status == "RED":
@@ -180,6 +232,18 @@ def evaluate_and_dispatch_alert(
         )
 
     if curr_sev < prev_sev:
+        recovery_record = {
+            "trip_id": trip_id,
+            "previous_status": previous_status,
+            "new_status": current_status,
+            "impact_summary": impact_summary,
+            "triggered_by_leg_id": triggered_by_leg_id,
+            "trigger_source": trigger_source,
+            "is_recovery": True,
+            "created_at_utc": datetime.now(timezone.utc).isoformat(),
+        }
+        _push_user_alert_record(user_id, recovery_record)
+
         return AlertDispatchResult(
             trip_id=trip_id,
             previous_status=previous_status,

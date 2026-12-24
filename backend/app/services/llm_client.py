@@ -1,117 +1,165 @@
-﻿import json
+import json
 import re
 from typing import Any
 import httpx
 from app.core.config import get_settings
 
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
+OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+PLACEHOLDER_MARKERS = (
+    "your-groq",
+    "your_groq",
+    "your-openrouter",
+    "your_openrouter",
+    "your-api-key",
+)
+CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
 
 class LLMClientError(RuntimeError):
-    """Raised when the configured LLM provider fails or returns invalid JSON."""
+    """Raised when configured free LLM providers are missing, fail, or return invalid JSON."""
+
+
+def _is_usable_key(api_key: str) -> bool:
+    cleaned = api_key.strip()
+    if not cleaned:
+        return False
+    lowered = cleaned.lower()
+    return not any(marker in lowered for marker in PLACEHOLDER_MARKERS)
 
 
 def _strip_markdown_fences(raw_text: str) -> str:
-    text = raw_text.strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
-        text = re.sub(r"\s*```$", "", text)
-    return text.strip()
+    return CODE_FENCE_RE.sub("", raw_text.strip()).strip()
 
 
-def generate_structured_json(system_prompt: str, user_prompt: str) -> dict[str, Any]:
-    """
-    Call the configured LLM provider in deterministic JSON mode and return a parsed dict.
-    Supports 'groq' (OpenAI-compatible REST via httpx) and 'gemini' (google-genai SDK).
-    """
-    settings = get_settings()
-    provider = settings.llm_provider.strip().lower()
+def _parse_json_object(raw_text: str) -> dict[str, Any]:
+    """Parse a JSON object from model output, removing markdown fences if present."""
+    cleaned = _strip_markdown_fences(raw_text)
+    if not cleaned:
+        raise ValueError("Model returned an empty response.")
 
-    if provider == "groq":
-        raw_content = _call_groq_json(
-            api_key=settings.groq_api_key,
-            model=settings.llm_model,
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-        )
-    elif provider == "gemini":
-        raw_content = _call_gemini_json(
-            api_key=settings.gemini_api_key,
-            model=settings.llm_model,
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-        )
-    else:
-        raise LLMClientError(f"Unsupported LLM_PROVIDER '{provider}'. Use 'groq' or 'gemini'.")
-
-    cleaned = _strip_markdown_fences(raw_content)
     try:
         parsed = json.loads(cleaned)
-    except json.JSONDecodeError as exc:
-        raise LLMClientError(f"LLM returned malformed JSON: {exc}") from exc
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start == -1 or end == -1 or end <= start:
+            raise ValueError("Model output did not contain a valid JSON object.")
+        parsed = json.loads(cleaned[start : end + 1])
 
     if not isinstance(parsed, dict):
-        raise LLMClientError("LLM JSON output must be a top-level JSON object.")
+        raise ValueError("Expected a top-level JSON object from model.")
     return parsed
 
 
-def _call_groq_json(api_key: str, model: str, system_prompt: str, user_prompt: str) -> str:
-    if not api_key or "your-groq-api-key" in api_key:
-        raise LLMClientError("GROQ_API_KEY is missing or still a placeholder in .env.")
+def _build_provider_list() -> list[dict[str, str]]:
+    """Order configured providers based on llm_provider ('groq' or 'openrouter')."""
+    settings = get_settings()
+    primary = settings.llm_provider.strip().lower() or "groq"
+    if primary not in {"groq", "openrouter"}:
+        raise LLMClientError(
+            f"Unsupported LLM_PROVIDER '{primary}'. Use 'groq' or 'openrouter'."
+        )
 
+    candidates: dict[str, dict[str, str]] = {}
+    if _is_usable_key(settings.groq_api_key):
+        candidates["groq"] = {
+            "name": "groq",
+            "url": GROQ_CHAT_URL,
+            "api_key": settings.groq_api_key.strip(),
+            "model": settings.groq_model.strip() or "openai/gpt-oss-20b",
+        }
+    if _is_usable_key(settings.openrouter_api_key):
+        candidates["openrouter"] = {
+            "name": "openrouter",
+            "url": OPENROUTER_CHAT_URL,
+            "api_key": settings.openrouter_api_key.strip(),
+            "model": settings.openrouter_model.strip() or "openrouter/free",
+        }
+
+    order = ["groq", "openrouter"] if primary == "groq" else ["openrouter", "groq"]
+    return [candidates[name] for name in order if name in candidates]
+
+
+def _call_chat_completions(
+    provider: dict[str, str],
+    system_prompt: str,
+    user_prompt: str,
+    client: httpx.Client,
+) -> dict[str, Any]:
+    headers = {
+        "Authorization": f"Bearer {provider['api_key']}",
+        "Content-Type": "application/json",
+    }
     payload: dict[str, Any] = {
-        "model": model,
-        "temperature": 0.0,
-        "max_completion_tokens": 2048,
+        "model": provider["model"],
+        "temperature": 0.1,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
     }
-    if model.startswith("openai/gpt-oss"):
-        payload["reasoning_effort"] = "low"
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
+    response = client.post(provider["url"], headers=headers, json=payload)
 
-    try:
-        with httpx.Client(timeout=30.0) as client:
-            response = client.post(GROQ_CHAT_URL, headers=headers, json=payload)
-            response.raise_for_status()
-            data = response.json()
-    except httpx.HTTPStatusError as exc:
+    # Some free OpenRouter endpoints reject response_format; retry once without it
+    if (
+        provider["name"] == "openrouter"
+        and response.status_code == 400
+        and any(
+            word in response.text.lower()
+            for word in ("response_format", "json_object", "json mode")
+        )
+    ):
+        payload.pop("response_format", None)
+        response = client.post(provider["url"], headers=headers, json=payload)
+
+    if response.status_code != 200:
+        detail = response.text[:240].replace("\n", " ")
+        raise RuntimeError(f"HTTP {response.status_code}: {detail}")
+
+    body = response.json()
+    choices = body.get("choices") or []
+    if not choices:
+        raise ValueError("Response did not include any choices.")
+
+    content = (choices[0].get("message") or {}).get("content") or ""
+    return _parse_json_object(str(content))
+
+
+def generate_structured_json(
+    system_prompt: str,
+    user_prompt: str,
+    http_client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """
+    Generate structured JSON using Groq and/or OpenRouter free tiers with automatic fallback.
+    """
+    providers = _build_provider_list()
+    if not providers:
         raise LLMClientError(
-            f"Groq API error {exc.response.status_code}: {exc.response.text}"
-        ) from exc
-    except httpx.RequestError as exc:
-        raise LLMClientError(f"Network error contacting Groq API: {exc}") from exc
+            "No usable LLM API key found. Set GROQ_API_KEY and/or OPENROUTER_API_KEY in .env."
+        )
 
-    content = data["choices"][0]["message"].get("content")
-    if not content:
-        raise LLMClientError("Groq API returned an empty completion.")
-    return content
+    errors: list[str] = []
 
+    def _run(client: httpx.Client) -> dict[str, Any]:
+        for provider in providers:
+            try:
+                return _call_chat_completions(
+                    provider=provider,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    client=client,
+                )
+            except (httpx.HTTPError, RuntimeError, ValueError, json.JSONDecodeError) as exc:
+                errors.append(f"{provider['name']} ({provider['model']}): {exc}")
+        raise LLMClientError("All configured LLM providers failed: " + " | ".join(errors))
 
-def _call_gemini_json(api_key: str, model: str, system_prompt: str, user_prompt: str) -> str:
-    if not api_key or "your-gemini-api-key" in api_key:
-        raise LLMClientError("GEMINI_API_KEY is missing or still a placeholder in .env.")
+    if http_client is not None:
+        return _run(http_client)
 
-    from google import genai
-    from google.genai import types
-
-    client = genai.Client(api_key=api_key)
-    response = client.models.generate_content(
-        model=model,
-        contents=user_prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            temperature=0.0,
-            response_mime_type="application/json",
-        ),
-    )
-    if not response.text:
-        raise LLMClientError("Gemini API returned an empty completion.")
-    return response.text
+    with httpx.Client(timeout=30.0) as client:
+        return _run(client)

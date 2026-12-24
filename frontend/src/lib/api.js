@@ -94,9 +94,21 @@ export const api = {
       method: "POST",
     }),
   getTrip: (tripId) => apiRequest(`/api/v1/trips/${tripId}`),
+  deleteTrip: (tripId) =>
+    apiRequest(`/api/v1/trips/${tripId}`, {
+      method: "DELETE",
+    }),
   recalculateTrip: (tripId) =>
     apiRequest(`/api/v1/trips/${tripId}/recalculate`, {
       method: "POST",
+    }),
+  reportLegDelay: ({ tripId, legId, delayMinutes, reason }) =>
+    apiRequest(`/api/v1/trips/${tripId}/legs/${legId}/delay`, {
+      method: "POST",
+      body: JSON.stringify({
+        delay_minutes: delayMinutes,
+        ...(reason ? { reason } : {}),
+      }),
     }),
 
   // Zero-PNR Ticket Ingestion (Parse & Discard)
@@ -134,14 +146,29 @@ export const api = {
     }),
   getHubWeather: (locationCode) =>
     apiRequest(`/api/v1/simulator/weather/${encodeURIComponent(locationCode)}`),
-  getAlerts: (limit = 10) => apiRequest(`/api/v1/alerts?limit=${limit}`),
+  getAlerts: (limit = 30) => apiRequest(`/api/v1/alerts?limit=${limit}`),
+  clearAlerts: (tripId = null) =>
+    apiRequest(
+      tripId
+        ? `/api/v1/alerts?trip_id=${encodeURIComponent(tripId)}`
+        : "/api/v1/alerts",
+      { method: "DELETE" }
+    ),
 
-  // LangGraph Recovery Agent
+  // LangGraph Recovery Agent & Smart Booking Hand-Off
   triggerRecovery: (tripId) =>
     apiRequest(`/api/v1/trips/${tripId}/recover`, {
       method: "POST",
     }),
   getRecoveryPlan: (tripId) => apiRequest(`/api/v1/trips/${tripId}/recovery`),
+  applyBackupOption: (tripId, { optionId, planId = null }) =>
+    apiRequest(`/api/v1/trips/${tripId}/recovery/apply-backup`, {
+      method: "POST",
+      body: JSON.stringify({
+        option_id: optionId,
+        ...(planId ? { plan_id: planId } : {}),
+      }),
+    }),
   resolveRecoveryPlan: (planId) =>
     apiRequest(`/api/v1/recovery/${planId}/resolve`, {
       method: "POST",

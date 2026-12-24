@@ -1,4 +1,4 @@
-﻿from functools import lru_cache
+from functools import lru_cache
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -10,10 +10,11 @@ class Settings(BaseSettings):
     supabase_anon_key: str
     supabase_service_role_key: str
     upstash_redis_url: str
-    gemini_api_key: str = ""
-    llm_provider: str = "groq"  # "groq" or "gemini"
+    llm_provider: str = "groq"  # "groq" (default) or "openrouter"
     groq_api_key: str = ""
-    llm_model: str = "openai/gpt-oss-20b"
+    groq_model: str = "openai/gpt-oss-20b"
+    openrouter_api_key: str = ""
+    openrouter_model: str = "openrouter/free"
     environment: str = "development"
 
     model_config = SettingsConfigDict(

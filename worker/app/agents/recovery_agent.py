@@ -1,4 +1,4 @@
-﻿import json
+import json
 from pathlib import Path
 import sys
 from typing import Any, TypedDict
@@ -38,13 +38,15 @@ NON-NEGOTIABLE SAFETY RULES:
    If a carrier has grounded_policy=false, set draft_type="neutral_inquiry",
    grounded_in_policy=false, cited_policy=null, and politely ask what options are available.
 3. ONLY recommend backup options from the provided catchable_backups list.
-4. Draft one email for the missed carrier leg. If a downstream hotel is impacted, also draft
-   a short late check-in notice email for the hotel front desk (draft_type="late_checkin_notice").
+4. If missed_leg.mode is "hotel", draft a clear late check-in room-hold email for the hotel front
+   desk (draft_type="late_checkin_notice") citing the updated arrival time and requesting they hold
+   the room past cutoff. Otherwise, draft one email for the missed carrier leg, plus a short late
+   check-in notice email if a downstream hotel is impacted.
 
 RETURN STRICT JSON ONLY WITH THIS SHAPE:
 {
-  "impact_summary": "1-2 clear sentences explaining the delay and broken connection.",
-  "recommended_action": "1-2 clear sentences telling the traveler which backup option to take and who to notify first.",
+  "impact_summary": "1-2 clear sentences explaining the delay, broken connection, or late hotel check-in risk.",
+  "recommended_action": "1-2 clear sentences telling the traveler which option to take and who to notify first.",
   "email_drafts": [
     {
       "target_leg_service": "exact service_number of the leg being emailed about",
@@ -79,7 +81,7 @@ class RecoveryState(TypedDict, total=False):
 
 
 def analyze_disruption(state: RecoveryState) -> dict[str, Any]:
-    """Node 1: Identify the delayed trigger leg, missed next leg, and downstream legs."""
+    """Node 1: Identify the upstream trigger leg, directly impacted next leg, and downstream legs."""
     legs = sorted(
         state.get("legs") or [],
         key=lambda item: int(item.get("leg_order") or 0),
@@ -97,7 +99,7 @@ def analyze_disruption(state: RecoveryState) -> dict[str, Any]:
             "final_plan": None,
         }
 
-    # Find the exact leg pair where the first RED broken connection occurred
+    # Find the exact leg pair where the first RED broken connection / cutoff risk occurred
     trigger_idx = 0
     trigger_order = evaluation.get("triggered_by_leg_order")
     if isinstance(trigger_order, int) and 1 <= trigger_order < len(legs):
@@ -129,7 +131,7 @@ def _route_after_analysis(state: RecoveryState) -> str:
 
 
 def gather_policies_and_backups(state: RecoveryState) -> dict[str, Any]:
-    """Node 2: Run deterministic backup route math + grounded pgvector policy searches."""
+    """Node 2: Run deterministic backup route / hotel-hold math + grounded pgvector policy searches."""
     trigger_leg = state["trigger_leg"]
     missed_leg = state["missed_leg"]
     downstream_legs = state.get("downstream_legs") or []
@@ -146,11 +148,18 @@ def gather_policies_and_backups(state: RecoveryState) -> dict[str, Any]:
     grounded_by_service: dict[str, str | None] = {}
     fallback_warnings: list[str] = []
 
-    # 1. Policy search for the directly missed leg
-    missed_context = (
-        f"{missed_leg.get('fare_tier') or 'Standard'} missed {missed_leg['mode']} connection "
-        f"due to incoming {trigger_leg['mode']} delayed by {trigger_leg.get('delay_minutes', 0)} minutes"
-    )
+    missed_mode = str(missed_leg.get("mode", "")).strip().lower()
+    if missed_mode == "hotel":
+        missed_context = (
+            f"{missed_leg.get('fare_tier') or 'Prepaid'} late check-in after cutoff due to "
+            f"rebooked or delayed incoming {trigger_leg['mode']} {trigger_leg['service_number']}"
+        )
+    else:
+        missed_context = (
+            f"{missed_leg.get('fare_tier') or 'Standard'} missed {missed_leg['mode']} connection "
+            f"due to incoming {trigger_leg['mode']} delayed by {trigger_leg.get('delay_minutes', 0)} minutes"
+        )
+
     missed_policy = search_carrier_policies(
         operator_name=missed_leg["carrier_name"],
         mode=missed_leg["mode"],
@@ -167,7 +176,6 @@ def gather_policies_and_backups(state: RecoveryState) -> dict[str, Any]:
         if missed_policy.fallback_notice:
             fallback_warnings.append(missed_policy.fallback_notice)
 
-    # 2. Policy search for any downstream hotel at risk of late arrival
     for d_leg in downstream_legs:
         if str(d_leg.get("mode", "")).lower() != "hotel":
             continue
@@ -264,7 +272,6 @@ def verify_and_finalize(state: RecoveryState) -> dict[str, Any]:
     grounded_by_service = state.get("grounded_by_service") or {}
     assert missed_leg is not None
 
-    # Map service_number -> real leg record so we only allow genuine support emails
     leg_by_service = {str(leg["service_number"]).upper(): leg for leg in legs}
 
     verified_drafts: list[EmailDraft] = []
@@ -277,7 +284,6 @@ def verify_and_finalize(state: RecoveryState) -> dict[str, Any]:
         canonical_svc = matched_leg["service_number"]
         leg_mode = str(matched_leg.get("mode", "")).lower()
 
-        # Ground-truth policy check from Node 2 (LLM cannot override this!)
         verified_citation = grounded_by_service.get(canonical_svc)
         is_grounded = verified_citation is not None
 
@@ -311,11 +317,50 @@ def verify_and_finalize(state: RecoveryState) -> dict[str, Any]:
                 recipient_name=str(
                     raw_draft.get("recipient_name") or f"{matched_leg['carrier_name']} Support"
                 )[:100],
-                # Strict allowlist: ONLY the verified support email stored on the leg
                 recipient_email=matched_leg.get("support_email"),
                 subject=subject[:180],
                 body=body[:3000],
                 draft_type=draft_type,
+                grounded_in_policy=is_grounded,
+                cited_policy=verified_citation if is_grounded else None,
+            )
+        )
+
+    # Guarantee at least one safe draft if LLM returned an empty list
+    if not verified_drafts:
+        canonical_svc = missed_leg["service_number"]
+        leg_mode = str(missed_leg.get("mode", "")).lower()
+        verified_citation = grounded_by_service.get(canonical_svc)
+        is_grounded = verified_citation is not None
+        if leg_mode == "hotel":
+            fallback_subject = f"Late Check-In Room Hold Request: {canonical_svc}"
+            fallback_body = (
+                f"Hello {missed_leg['carrier_name']} Front Desk,\n\n"
+                f"Due to a delayed connecting journey, I will arrive past the standard check-in cutoff "
+                f"for booking {canonical_svc}. Please hold my reservation for late arrival and confirm.\n\n"
+                "Booking Reference (PNR): [INSERT YOUR PNR HERE]\n"
+                "Passenger Name: [INSERT PASSENGER NAME]"
+            )
+            fallback_tone: DraftTone = "late_checkin_notice" if is_grounded else "neutral_inquiry"
+        else:
+            fallback_subject = f"Urgent Assistance Needed: {canonical_svc}"
+            fallback_body = (
+                f"Hello {missed_leg['carrier_name']} Support Team,\n\n"
+                f"My journey involving {canonical_svc} has been disrupted by an upstream delay. "
+                "Could you please advise on available rebooking options?\n\n"
+                "Booking Reference (PNR): [INSERT YOUR PNR HERE]\n"
+                "Passenger Name: [INSERT PASSENGER NAME]"
+            )
+            fallback_tone = "grounded_policy_request" if is_grounded else "neutral_inquiry"
+
+        verified_drafts.append(
+            EmailDraft(
+                target_leg_service=canonical_svc,
+                recipient_name=f"{missed_leg['carrier_name']} Support",
+                recipient_email=missed_leg.get("support_email"),
+                subject=fallback_subject,
+                body=fallback_body,
+                draft_type=fallback_tone,
                 grounded_in_policy=is_grounded,
                 cited_policy=verified_citation if is_grounded else None,
             )
@@ -329,10 +374,10 @@ def verify_and_finalize(state: RecoveryState) -> dict[str, Any]:
 
     recommended_action = str(
         raw.get("recommended_action")
-        or "Review the catchable backup options below and send the drafted carrier notices before cutoff."
+        or "Review the recovery option below and send the drafted notice before cutoff."
     ).strip()
     if len(recommended_action) < 10:
-        recommended_action = "Contact carrier support immediately using the drafted notice below."
+        recommended_action = "Contact support immediately using the drafted notice below."
 
     validated = RecoveryPlanOutput(
         impact_summary=impact_summary[:800],

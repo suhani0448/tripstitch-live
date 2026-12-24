@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { Flame, Loader2, RefreshCw, RotateCcw, Zap } from "lucide-react";
+import { Flame, Loader2, RefreshCw, RotateCcw, X, Zap } from "lucide-react";
 import { api } from "../lib/api";
 
-export default function SimulatorBar({ trip, onTripUpdated }) {
+export default function SimulatorBar({ trip, onTripUpdated, onClose }) {
   const transitLegs = (trip?.legs || []).filter(
     (leg) => String(leg.mode || "").toLowerCase() !== "hotel"
   );
@@ -21,7 +21,7 @@ export default function SimulatorBar({ trip, onTripUpdated }) {
 
   if (!trip || transitLegs.length === 0) return null;
 
-  async function runInject(delayMinutes, reason, actionName) {
+  async function runDelayTest(delayMinutes, reason, actionName) {
     setBusyAction(actionName);
     setError("");
     setFeedback("");
@@ -33,13 +33,10 @@ export default function SimulatorBar({ trip, onTripUpdated }) {
         reason,
       });
       const alertInfo = result.alert_result;
-      const queueNote = alertInfo?.recovery_job_queued
-        ? " Recovery job queued in Redis."
-        : "";
-      setFeedback(`${alertInfo?.reason || "Delay applied."}${queueNote}`);
+      setFeedback(alertInfo?.reason || "Delay test applied to your trip.");
       await onTripUpdated(result.trip);
     } catch (err) {
-      setError(err.message || "Could not inject simulated delay.");
+      setError(err.message || "Could not test this delay right now.");
     } finally {
       setBusyAction("");
     }
@@ -51,7 +48,7 @@ export default function SimulatorBar({ trip, onTripUpdated }) {
     setFeedback("");
     try {
       const result = await api.resetSimulator(trip.id);
-      setFeedback("All simulated delays cleared. Trip buffers restored.");
+      setFeedback("All test delays cleared. Your original trip times are restored.");
       await onTripUpdated(result.trip);
     } catch (err) {
       setError(err.message || "Could not reset delays.");
@@ -60,30 +57,31 @@ export default function SimulatorBar({ trip, onTripUpdated }) {
     }
   }
 
-  async function runRecalculate() {
+  async function runRefreshTimes() {
     setBusyAction("recalc");
     setError("");
     setFeedback("");
     try {
       const updated = await api.recalculateTrip(trip.id);
-      setFeedback("UTC domino buffers recalculated cleanly.");
+      setFeedback("Connection times refreshed.");
       await onTripUpdated(updated);
     } catch (err) {
-      setError(err.message || "Could not recalculate trip.");
+      setError(err.message || "Could not refresh connection times.");
     } finally {
       setBusyAction("");
     }
   }
 
   return (
-    <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <section className="rounded-2xl border border-coral/35 bg-surface p-4 shadow-sm">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h3 className="text-xs font-bold uppercase tracking-wider text-amber-300">
-            Live Disruption Simulator
+          <h3 className="text-xs font-bold uppercase tracking-wider text-coral">
+            Test a Delay
           </h3>
-          <p className="text-xs text-slate-400">
-            Test UTC domino cascade math, Redis alert deduplication, and AI recovery on demand.
+          <p className="mt-0.5 text-xs text-muted">
+            See how a late train, flight, or bus affects the rest of your trip—reset anytime in 1
+            click.
           </p>
         </div>
 
@@ -92,39 +90,39 @@ export default function SimulatorBar({ trip, onTripUpdated }) {
             type="button"
             disabled={Boolean(busyAction)}
             onClick={() =>
-              runInject(65, "Simulated moderate traffic/signal delay", "yellow")
+              runDelayTest(65, "Test 65-minute traffic or signal delay", "yellow")
             }
-            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-tight/40 bg-tight-tint px-3 py-1.5 text-xs font-semibold text-tight transition hover:opacity-90 disabled:opacity-50"
           >
             {busyAction === "yellow" ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <Zap className="h-3.5 w-3.5" />
             )}
-            +65m (Tight Yellow)
+            +65m (Tight Connection)
           </button>
 
           <button
             type="button"
             disabled={Boolean(busyAction)}
             onClick={() =>
-              runInject(135, "Simulated dense North India winter fog", "red")
+              runDelayTest(135, "Test 2-hour 15-minute winter fog delay", "red")
             }
-            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/50 bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/30 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-missed/45 bg-missed-tint px-3 py-1.5 text-xs font-semibold text-missed transition hover:opacity-90 disabled:opacity-50"
           >
             {busyAction === "red" ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <Flame className="h-3.5 w-3.5" />
             )}
-            +135m Fog Delay (Red Domino)
+            +2h 15m Fog Delay
           </button>
 
           <button
             type="button"
             disabled={Boolean(busyAction)}
             onClick={runReset}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-canvas px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-pill disabled:opacity-50"
           >
             {busyAction === "reset" ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -133,20 +131,31 @@ export default function SimulatorBar({ trip, onTripUpdated }) {
             )}
             Reset Delays
           </button>
+
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Hide Test a Delay panel"
+              className="rounded-lg p-1.5 text-muted transition hover:bg-pill hover:text-ink"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Custom Leg Delay Controls */}
-      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-3 text-xs">
-        <span className="text-slate-400">Target Leg:</span>
+      {/* Custom Delay Controls */}
+      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3 text-xs">
+        <span className="font-medium text-muted">Choose Stop:</span>
         <select
           value={selectedLegId}
           onChange={(e) => setSelectedLegId(e.target.value)}
-          className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+          className="rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink focus:border-brand focus:outline-none"
         >
           {transitLegs.map((leg) => (
             <option key={leg.id} value={leg.id}>
-              Leg #{leg.leg_order}: {leg.carrier_name} {leg.service_number} ({leg.origin_code} →{" "}
+              Stop #{leg.leg_order}: {leg.carrier_name} {leg.service_number} ({leg.origin_code} →{" "}
               {leg.destination_code})
             </option>
           ))}
@@ -158,46 +167,46 @@ export default function SimulatorBar({ trip, onTripUpdated }) {
           max={720}
           value={customMinutes}
           onChange={(e) => setCustomMinutes(Number(e.target.value))}
-          className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+          className="w-20 rounded-lg border border-line bg-canvas px-2.5 py-1.5 font-mono text-xs text-ink focus:border-brand focus:outline-none"
         />
-        <span className="text-slate-400">mins</span>
+        <span className="text-muted">mins</span>
 
         <button
           type="button"
           disabled={Boolean(busyAction)}
           onClick={() =>
-            runInject(
+            runDelayTest(
               Math.max(0, Math.min(720, Number(customMinutes) || 0)),
-              "Custom simulated delay",
+              "Custom delay test",
               "custom"
             )
           }
-          className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+          className="rounded-lg bg-navy-tint px-3 py-1.5 text-xs font-semibold text-navy transition hover:opacity-85 disabled:opacity-50"
         >
-          {busyAction === "custom" ? "Applying..." : "Apply Custom Delay"}
+          {busyAction === "custom" ? "Applying..." : "Apply Delay"}
         </button>
 
         <button
           type="button"
           disabled={Boolean(busyAction)}
-          onClick={runRecalculate}
-          className="ml-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs text-slate-400 hover:bg-slate-800 hover:text-white"
+          onClick={runRefreshTimes}
+          className="ml-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted transition hover:bg-pill hover:text-ink"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${busyAction === "recalc" ? "animate-spin" : ""}`} />
-          Recalculate
+          Refresh Times
         </button>
       </div>
 
       {feedback && (
-        <div className="mt-3 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
+        <div className="mt-3 rounded-xl border border-brand/25 bg-brand/10 px-3 py-2 text-xs font-medium text-brand">
           {feedback}
         </div>
       )}
       {error && (
-        <div className="mt-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+        <div className="mt-3 rounded-xl border border-missed/40 bg-missed-tint px-3 py-2 text-xs font-medium text-missed">
           {error}
         </div>
       )}
-    </div>
+    </section>
   );
 }

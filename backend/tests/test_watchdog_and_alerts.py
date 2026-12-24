@@ -1,4 +1,4 @@
-﻿import sys
+import sys
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -102,16 +102,20 @@ def test_alert_state_machine_deduplicates_and_resets_on_recovery(monkeypatch):
     assert r5.recovery_job_queued is False
     assert len(fake_redis.lists[alert_queue.RECOVERY_QUEUE_KEY]) == 1
 
-    # 6. RED -> GREEN: recovers cleanly and resets state
+    # 6. RED -> GREEN: recovers cleanly, logs a recovery event, and resets state
     r6 = alert_queue.evaluate_and_dispatch_alert("t1", "u1", "GREEN", "Rebooked safely.")
     assert r6.status_recovered is True
     assert r6.alert_dispatched is False
+    after_recovery = alert_queue.get_user_alerts("u1")
+    assert after_recovery[0]["is_recovery"] is True
+    assert after_recovery[0]["previous_status"] == "RED"
+    assert after_recovery[0]["new_status"] == "GREEN"
 
     # 7. New GREEN -> RED later: alerts again!
     r7 = alert_queue.evaluate_and_dispatch_alert("t1", "u1", "RED", "New disruption!", triggered_by_leg_id="leg-2")
     assert r7.alert_dispatched is True
     assert r7.recovery_job_queued is True
-    assert len(alert_queue.get_user_alerts("u1")) == 3
+    assert len(alert_queue.get_user_alerts("u1")) == 4
 
 
 def test_alert_queue_fails_open_on_redis_outage(monkeypatch):
@@ -290,3 +294,23 @@ def test_recovery_job_fifo_pop_roundtrip(monkeypatch):
     assert first is not None and first["trip_id"] == "trip-1"
     assert second is not None and second["trip_id"] == "trip-2"
     assert third is None
+
+
+def test_clear_user_alerts_scopes_to_single_trip_or_all(monkeypatch):
+    fake_redis = FakeRedis()
+    monkeypatch.setattr(alert_queue, "_get_redis_client", lambda: fake_redis)
+
+    alert_queue.evaluate_and_dispatch_alert("trip-a", "u1", "RED", "Trip A broken")
+    alert_queue.evaluate_and_dispatch_alert("trip-b", "u1", "RED", "Trip B broken")
+    assert len(alert_queue.get_user_alerts("u1")) == 2
+
+    removed = alert_queue.clear_user_alerts("u1", trip_id="trip-a", reset_status=True)
+    assert removed == 1
+    remaining = alert_queue.get_user_alerts("u1")
+    assert [a["trip_id"] for a in remaining] == ["trip-b"]
+    assert alert_queue.get_last_alerted_status("trip-a") == "GREEN"
+    assert alert_queue.get_last_alerted_status("trip-b") == "RED"
+
+    removed_all = alert_queue.clear_user_alerts("u1")
+    assert removed_all == 1
+    assert alert_queue.get_user_alerts("u1") == []

@@ -1,1 +1,91 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --ts-canvas: #faf7f2;
+  --ts-surface: #ffffff;
+  --ts-border: #e6dfd3;
+  --ts-ink: #18222f;
+  --ts-muted: #526071;
+
+  --ts-brand: #0d7377;
+  --ts-brand-hover: #095b5e;
+  --ts-navy: #1e3a5f;
+  --ts-navy-tint: #eef3f8;
+  --ts-coral: #e86a4a;
+  --ts-coral-hover: #d45738;
+  --ts-pill: #f1ebe1;
+
+  --ts-safe: #15803d;
+  --ts-safe-tint: #dcfce7;
+  --ts-tight: #b45309;
+  --ts-tight-tint: #fef3c7;
+  --ts-missed: #be123c;
+  --ts-missed-tint: #ffe4e6;
+}
+
+.dark {
+  --ts-canvas: #0b1320;
+  --ts-surface: #131e30;
+  --ts-border: #24344d;
+  --ts-ink: #f4f7fa;
+  --ts-muted: #9baac0;
+
+  --ts-brand: #14b8a6;
+  --ts-brand-hover: #2dd4bf;
+  --ts-navy: #93c5fd;
+  --ts-navy-tint: #1b2a41;
+  --ts-coral: #f9735b;
+  --ts-coral-hover: #fb8873;
+  --ts-pill: #1b283c;
+
+  --ts-safe: #34d399;
+  --ts-safe-tint: #064e3b;
+  --ts-tight: #fbbf24;
+  --ts-tight-tint: #451a03;
+  --ts-missed: #fb7185;
+  --ts-missed-tint: #4c0519;
+}
+
+@theme inline {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-canvas: var(--ts-canvas);
+  --color-surface: var(--ts-surface);
+  --color-line: var(--ts-border);
+  --color-ink: var(--ts-ink);
+  --color-muted: var(--ts-muted);
+
+  --color-brand: var(--ts-brand);
+  --color-brand-hover: var(--ts-brand-hover);
+  --color-navy: var(--ts-navy);
+  --color-navy-tint: var(--ts-navy-tint);
+  --color-coral: var(--ts-coral);
+  --color-coral-hover: var(--ts-coral-hover);
+  --color-pill: var(--ts-pill);
+
+  --color-safe: var(--ts-safe);
+  --color-safe-tint: var(--ts-safe-tint);
+  --color-tight: var(--ts-tight);
+  --color-tight-tint: var(--ts-tight-tint);
+  --color-missed: var(--ts-missed);
+  --color-missed-tint: var(--ts-missed-tint);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--ts-canvas);
+    color: var(--ts-ink);
+  }
+}
+
+.bg-route-grid {
+  background-image: radial-gradient(circle, rgba(30, 58, 95, 0.14) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.dark .bg-route-grid {
+  background-image: radial-gradient(circle, rgba(147, 197, 253, 0.14) 1px, transparent 1px);
+}

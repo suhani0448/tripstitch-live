@@ -1,9 +1,23 @@
-﻿import re
+import re
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 DraftTone = Literal["grounded_policy_request", "neutral_inquiry", "late_checkin_notice"]
+
+
+class BookingHandOff(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    primary_label: str = Field(..., min_length=1, max_length=80)
+    primary_url: str = Field(..., min_length=8, max_length=400)
+    manage_booking_label: str | None = Field(default=None, max_length=80)
+    manage_booking_url: str | None = Field(default=None, max_length=400)
+    handoff_note: str | None = Field(default=None, max_length=300)
+    route_label: str = Field(..., min_length=3, max_length=60)
+    travel_date: str = Field(..., min_length=4, max_length=32)
+    departure_display: str = Field(..., min_length=4, max_length=40)
+    quick_copy_text: str = Field(..., min_length=4, max_length=200)
 
 
 class PolicyCitation(BaseModel):
@@ -31,6 +45,7 @@ class BackupOption(BaseModel):
     estimated_extra_cost_inr: int | None = Field(default=None, ge=0)
     downstream_note: str = Field(..., min_length=1, max_length=300)
     is_catalog_verified: bool = True
+    booking_handoff: BookingHandOff | None = None
 
 
 class EmailDraft(BaseModel):

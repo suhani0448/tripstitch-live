@@ -1,4 +1,4 @@
-﻿from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 import re
 from typing import Any, Literal
@@ -118,6 +118,7 @@ def evaluate_trip_buffers(raw_legs: list[dict[str, Any]]) -> TripEvaluation:
     triggered_by_leg_id: str | None = None
     triggered_by_leg_order: int | None = None
     broken_count = 0
+    transit_broken_count = 0
     upstream_broken = False
     root_broken_service: str | None = None
 
@@ -127,6 +128,7 @@ def evaluate_trip_buffers(raw_legs: list[dict[str, Any]]) -> TripEvaluation:
         next_leg = sorted_legs[i + 1]
         curr_order = i + 1
         next_order = i + 2
+        next_is_hotel = str(next_leg.get("mode", "")).strip().lower() == "hotel"
 
         est = estimate_transfer(
             arrival_code=curr_leg["destination_code"],
@@ -149,18 +151,34 @@ def evaluate_trip_buffers(raw_legs: list[dict[str, Any]]) -> TripEvaluation:
                 root_broken_service = curr_leg["service_number"]
 
             shortfall = abs(net_buffer_mins)
-            leg_statuses[i] = _worst_status(leg_statuses[i], "RED")
-            reasons[i] = (
-                f"Breaks connection to {next_leg['service_number']} "
-                f"(short by {shortfall} mins after {est.transfer_mins}m transfer + {est.cutoff_mins}m cutoff)."
-            )
 
-            # Immediate downstream leg is directly missed
-            leg_statuses[i + 1] = _worst_status(leg_statuses[i + 1], "RED")
-            cascade_flags[i + 1] = True
-            reasons[i + 1] = (
-                f"Missed connection from {curr_leg['service_number']} (short by {shortfall} mins)."
-            )
+            if next_is_hotel:
+                # Delayed incoming ride breaking hotel cutoff -> RED; on-time rebooked ride -> YELLOW
+                incoming_status: StatusLevel = "RED" if delays[i] > 0 else "YELLOW"
+                leg_statuses[i] = _worst_status(leg_statuses[i], incoming_status)
+                reasons[i] = (
+                    f"Reaches {next_leg['service_number']} {shortfall} mins past check-in cutoff "
+                    f"(after {est.transfer_mins}m transfer) — notify hotel to hold your room."
+                )
+                leg_statuses[i + 1] = _worst_status(leg_statuses[i + 1], "RED")
+                cascade_flags[i + 1] = True
+                reasons[i + 1] = (
+                    f"Late check-in risk: arriving ~{shortfall} mins past cutoff from "
+                    f"{curr_leg['service_number']} — send a room-hold notice."
+                )
+            else:
+                transit_broken_count += 1
+                leg_statuses[i] = _worst_status(leg_statuses[i], "RED")
+                reasons[i] = (
+                    f"Breaks connection to {next_leg['service_number']} "
+                    f"(short by {shortfall} mins after {est.transfer_mins}m transfer + {est.cutoff_mins}m cutoff)."
+                )
+                leg_statuses[i + 1] = _worst_status(leg_statuses[i + 1], "RED")
+                cascade_flags[i + 1] = True
+                reasons[i + 1] = (
+                    f"Missed connection from {curr_leg['service_number']} (short by {shortfall} mins)."
+                )
+
             upstream_broken = True
 
         elif net_buffer_mins < SAFE_BUFFER_THRESHOLD_MINS:
@@ -238,10 +256,16 @@ def evaluate_trip_buffers(raw_legs: list[dict[str, Any]]) -> TripEvaluation:
 
     if overall_status == "RED":
         impacted_services = [e.service_number for e in evaluations if e.cascade_impacted]
-        impact_summary = (
-            f"Disruption on {root_broken_service} broke {broken_count} connection(s); "
-            f"downstream impacted leg(s): {', '.join(impacted_services)}."
-        )
+        if transit_broken_count == 0 and broken_count > 0:
+            impact_summary = (
+                f"Late hotel check-in risk after {root_broken_service}: "
+                f"arriving past cutoff for {', '.join(impacted_services)} — notify hotel to hold your room."
+            )
+        else:
+            impact_summary = (
+                f"Disruption on {root_broken_service} broke {broken_count} connection(s); "
+                f"downstream impacted leg(s): {', '.join(impacted_services)}."
+            )
     elif overall_status == "YELLOW":
         tight_legs = [e.service_number for e in evaluations if e.leg_status == "YELLOW"]
         impact_summary = f"Tight buffer or delay warning affecting: {', '.join(tight_legs)}."
